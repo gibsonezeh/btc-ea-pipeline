@@ -1,4 +1,4 @@
-ccxt==2.0.26
+ccxt==4.5.99
 backtrader==1.9.78.123
 pandas==2.1.4
 numpy==1.26.3
