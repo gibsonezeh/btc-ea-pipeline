@@ -1,5 +1,19 @@
-import argparse, ccxt, pandas as pd
-from datetime import datetime, timedelta
+import argparse, os, ccxt, pandas as pd
+
+BINANCE_MIRROR = "https://data-api.binance.vision/api/v3"
+MAX_ITERATIONS = 10_000
+TIMEFRAME_MS = 60_000  # 1m
+
+
+def to_unified(symbol: str) -> str:
+    """BTCUSDT -> BTC/USDT. If already contains '/', return as-is."""
+    if "/" in symbol:
+        return symbol
+    for quote in ("USDT", "USDC", "BUSD", "USD", "BTC", "ETH"):
+        if symbol.endswith(quote) and len(symbol) > len(quote):
+            return f"{symbol[:-len(quote)]}/{quote}"
+    return symbol
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -8,24 +22,43 @@ def main():
     parser.add_argument("--out", default="data/btc_1m.csv")
     args = parser.parse_args()
 
-    exchange = ccxt.binance()
-    since = exchange.parse8601((datetime.utcnow() - timedelta(days=args.days)).isoformat())
-    ohlcv = exchange.fetch_ohlcv(args.symbol, timeframe="1m", since=since, limit=1000)
+    symbol = to_unified(args.symbol)
 
-    # Paginate to fetch the full year (Binance returns max 1000 candles per call)
-    all_candles = ohlcv
-    while True:
-        last_ts = all_candles[-1][0]
-        new = exchange.fetch_ohlcv(args.symbol, timeframe="1m", since=last_ts + 60000, limit=1000)
-        if not new:
+    exchange = ccxt.binance({
+        "urls": {"api": {"public": BINANCE_MIRROR}},
+        "enableRateLimit": True,
+    })
+    exchange.load_markets()
+
+    since = exchange.milliseconds() - args.days * 24 * 60 * 60 * 1000
+    all_candles = []
+    iterations = 0
+
+    while iterations < MAX_ITERATIONS:
+        iterations += 1
+        batch = exchange.fetch_ohlcv(symbol, timeframe="1m", since=since, limit=1000)
+        if not batch:
             break
-        all_candles.extend(new)
+        all_candles.extend(batch)
+        last_ts = batch[-1][0]
+        if last_ts < since:
+            break  # safety: no forward progress
+        since = last_ts + TIMEFRAME_MS
+        if len(batch) < 1000:
+            break  # last page
 
-    df = pd.DataFrame(all_candles, columns=["timestamp", "open", "high", "low", "close", "volume"])
-    df["datetime"] = pd.to_datetime(df["timestamp"], unit="ms")
+    df = pd.DataFrame(
+        all_candles,
+        columns=["timestamp", "open", "high", "low", "close", "volume"],
+    ).drop_duplicates(subset="timestamp").sort_values("timestamp")
+
+    df["datetime"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
     df = df.set_index("datetime").drop(columns=["timestamp"])
+
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     df.to_csv(args.out)
-    print(f"Saved {len(df)} candles to {args.out}")
+    print(f"Saved {len(df)} candles for {symbol} to {args.out}")
+
 
 if __name__ == "__main__":
     main()
