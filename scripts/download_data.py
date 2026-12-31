@@ -1,18 +1,9 @@
-import argparse, os, ccxt, pandas as pd
+import argparse
+import os
+from datetime import date, timedelta
 
-BINANCE_MIRROR = "https://data-api.binance.vision/api/v3"
-MAX_ITERATIONS = 10_000
-TIMEFRAME_MS = 60_000  # 1m
-
-
-def to_unified(symbol: str) -> str:
-    """BTCUSDT -> BTC/USDT. If already contains '/', return as-is."""
-    if "/" in symbol:
-        return symbol
-    for quote in ("USDT", "USDC", "BUSD", "USD", "BTC", "ETH"):
-        if symbol.endswith(quote) and len(symbol) > len(quote):
-            return f"{symbol[:-len(quote)]}/{quote}"
-    return symbol
+import pandas as pd
+from binance_vision import fetch_data
 
 
 def main():
@@ -22,42 +13,51 @@ def main():
     parser.add_argument("--out", default="data/btc_1m.csv")
     args = parser.parse_args()
 
-    symbol = to_unified(args.symbol)
+    # Vision archive is published T+1, so end at yesterday.
+    end = date.today() - timedelta(days=1)
+    start = end - timedelta(days=args.days)
 
-    exchange = ccxt.binance({
-        "urls": {"api": {"public": BINANCE_MIRROR}},
-        "enableRateLimit": True,
+    result = fetch_data(
+        ticker=args.symbol,
+        start_date=start.isoformat(),
+        end_date=end.isoformat(),
+        market="usdm",          # USD-M futures
+        data_type="klines",
+        interval="1m",
+        output_format="csv",
+        output_path="data/btc_1m_raw",  # package adds .csv automatically
+    )
+
+    if result.missing:
+        print(f"Periods not published upstream: {result.missing}")
+    if result.failed:
+        raise RuntimeError(f"Downloads failed: {result.failed}")
+
+    df = result.data.copy()
+
+    # Normalise column names. The package sniffs headers per file,
+    # but the canonical klines names are stable.
+    df = df.rename(columns={
+        "open_time": "datetime",
+        "open": "open",
+        "high": "high",
+        "low": "low",
+        "close": "close",
+        "volume": "volume",
     })
-    exchange.load_markets()
 
-    since = exchange.milliseconds() - args.days * 24 * 60 * 60 * 1000
-    all_candles = []
-    iterations = 0
+    # Timestamps are already UTC datetimes after the package's unit inference.
+    if "datetime" not in df.columns:
+        # Fallback: first column is the time column
+        df = df.rename(columns={df.columns[0]: "datetime"})
 
-    while iterations < MAX_ITERATIONS:
-        iterations += 1
-        batch = exchange.fetch_ohlcv(symbol, timeframe="1m", since=since, limit=1000)
-        if not batch:
-            break
-        all_candles.extend(batch)
-        last_ts = batch[-1][0]
-        if last_ts < since:
-            break  # safety: no forward progress
-        since = last_ts + TIMEFRAME_MS
-        if len(batch) < 1000:
-            break  # last page
-
-    df = pd.DataFrame(
-        all_candles,
-        columns=["timestamp", "open", "high", "low", "close", "volume"],
-    ).drop_duplicates(subset="timestamp").sort_values("timestamp")
-
-    df["datetime"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
-    df = df.set_index("datetime").drop(columns=["timestamp"])
+    df["datetime"] = pd.to_datetime(df["datetime"], utc=True)
+    df = df.set_index("datetime")[["open", "high", "low", "close", "volume"]]
+    df = df.drop_duplicates().sort_index()
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     df.to_csv(args.out)
-    print(f"Saved {len(df)} candles for {symbol} to {args.out}")
+    print(f"Saved {len(df)} candles for {args.symbol} to {args.out}")
 
 
 if __name__ == "__main__":
