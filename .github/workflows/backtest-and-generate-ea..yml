@@ -20,13 +20,22 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: |
+          python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Download BTC 1-year data (1m)
-        run: python scripts/download_data.py --symbol BTCUSDT --days 365 --out data/btc_1m.csv
+      - name: Download BTC 1-year futures data (1m)
+        run: |
+          python scripts/download_data.py \
+            --symbol BTCUSDT \
+            --days 365 \
+            --out data/btc_1m.csv
+
+      - name: Ensure output directory exists
+        run: mkdir -p output
 
       - name: Run backtests
         run: python scripts/backtest.py --data data/btc_1m.csv --out output/results.json
@@ -37,13 +46,9 @@ jobs:
       - name: Generate MQL5 EA
         run: python scripts/generate_ea.py --strategy output/best_strategy.json --template templates/BTC_MultiTF_EA.mq5.j2 --out output/BTC_MultiTF_EA.mq5
 
-      # Optional: compile EA with MetaEditor (requires MT5 on Windows runner)
-      # - name: Compile EA
-      #   run: |
-      #     wine metaeditor64.exe /compile:output/BTC_MultiTF_EA.mq5 /log
-
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: btc-ea-output
           path: output/
+          if-no-files-found: error
