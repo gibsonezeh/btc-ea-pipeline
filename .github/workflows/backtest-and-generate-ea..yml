@@ -1,0 +1,49 @@
+name: BTC Backtest & EA Generation
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 2 * * 1"          # Every Monday at 02:00 UTC
+  workflow_dispatch:
+
+jobs:
+  backtest-and-generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+
+      - name: Download BTC 1-year data (1m)
+        run: python scripts/download_data.py --symbol BTCUSDT --days 365 --out data/btc_1m.csv
+
+      - name: Run backtests
+        run: python scripts/backtest.py --data data/btc_1m.csv --out output/results.json
+
+      - name: Select best strategy
+        run: python scripts/select_strategy.py --results output/results.json --out output/best_strategy.json
+
+      - name: Generate MQL5 EA
+        run: python scripts/generate_ea.py --strategy output/best_strategy.json --template templates/BTC_MultiTF_EA.mq5.j2 --out output/BTC_MultiTF_EA.mq5
+
+      # Optional: compile EA with MetaEditor (requires MT5 on Windows runner)
+      # - name: Compile EA
+      #   run: |
+      #     wine metaeditor64.exe /compile:output/BTC_MultiTF_EA.mq5 /log
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: btc-ea-output
+          path: output/
